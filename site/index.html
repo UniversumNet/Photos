@@ -1,0 +1,214 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Photos</title>
+
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      margin: 24px;
+      background: #fafafa;
+    }
+
+    .top { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+    input { padding:10px 12px; border-radius:10px; border:1px solid #ccc; min-width:260px; font-size:14px; }
+    a.btn { padding:10px 12px; border-radius:10px; border:1px solid #ccc; background:#fff; text-decoration:none; color:inherit; font-size:14px; }
+    .meta { color:#666; font-size:13px; }
+
+    .grid { margin-top:16px; display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:12px; }
+
+    .card {
+      border-radius: 12px;
+      overflow: hidden;
+      background: #fff;
+      box-shadow: 0 1px 6px rgba(0,0,0,.06);
+      position: relative;
+    }
+
+    /* Skeleton loader */
+    .thumb {
+      width:100%;
+      height:220px;
+      object-fit:cover;
+      display:block;
+      cursor:pointer;
+      background: linear-gradient(90deg, #eee 25%, #f5f5f5 37%, #eee 63%);
+      background-size: 400% 100%;
+      animation: shimmer 1.4s ease infinite;
+    }
+    .thumb.loaded { animation:none; background:none; }
+    @keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+
+    .cap { padding:8px 10px; font-size:12px; color:#444; word-break:break-all; background:#fff; }
+
+    /* Keep overlay */
+    .actions {
+      position:absolute;
+      top:10px; right:10px;
+      display:flex; gap:8px;
+      z-index: 10;
+    }
+    .pill {
+      border:1px solid rgba(0,0,0,.15);
+      background: rgba(255,255,255,.92);
+      backdrop-filter: blur(4px);
+      border-radius:999px;
+      padding:8px 10px;
+      font-size:12px;
+      cursor:pointer;
+      user-select:none;
+    }
+    .pill:disabled { opacity:.6; cursor:not-allowed; }
+
+    dialog { border:none; padding:0; background:transparent; }
+    dialog::backdrop { background:rgba(0,0,0,.75); }
+    .modal { max-width:92vw; max-height:92vh; border-radius:12px; display:block; background:#000; }
+    video.modal { background:#000; }
+  </style>
+</head>
+
+<body>
+  <div class="top">
+    <h1 style="margin:0">Photos</h1>
+    <a class="btn" href="/images/">Images</a>
+    <a class="btn" href="/keep/">Keep</a>
+    <input id="q" placeholder="Filter filenames…" />
+    <span class="meta" id="count"></span>
+    <span class="meta" id="status"></span>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <dialog id="dlg" onclick="this.close()"></dialog>
+
+<script>
+const grid  = document.getElementById("grid");
+const dlg   = document.getElementById("dlg");
+const q     = document.getElementById("q");
+const count = document.getElementById("count");
+const statusEl = document.getElementById("status");
+
+const API_KEEP = "/api/keep";
+const VIDEO_EXT = [".mp4", ".mov", ".webm"];
+let all = [];
+
+function setStatus(msg){ statusEl.textContent = msg || ""; }
+function isVideo(name){ const n=name.toLowerCase(); return VIDEO_EXT.some(e=>n.endsWith(e)); }
+function stemOf(name){ return name.replace(/\.[^.]+$/, ""); }
+function thumbFor(name){ return "/thumbs/" + encodeURIComponent(stemOf(name) + ".jpg"); }
+
+function openMedia(name){
+  dlg.innerHTML="";
+  if (isVideo(name)) {
+    const v=document.createElement("video");
+    v.className="modal";
+    v.src="/images/" + encodeURIComponent(name);
+    v.controls=true;
+    v.autoplay=true;
+    dlg.appendChild(v);
+  } else {
+    const img=document.createElement("img");
+    img.className="modal";
+    img.src="/images/" + encodeURIComponent(name);
+    dlg.appendChild(img);
+  }
+  dlg.showModal();
+}
+
+async function keepFile(filename, btn, card){
+  btn.disabled=true;
+  setStatus("Keeping…");
+  try{
+    const r = await fetch(API_KEEP, {
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      body: JSON.stringify({ filename })
+    });
+    const data = await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(data.detail || r.statusText);
+
+    card.remove();
+    all = all.filter(x=>x!==filename);
+    count.textContent = `${all.length} file(s)`;
+    setStatus(`Kept: ${filename}`);
+    setTimeout(()=>setStatus(""), 1200);
+  }catch(e){
+    console.error(e);
+    setStatus("Keep failed: " + (e.message || e.toString()));
+    btn.disabled=false;
+  }
+}
+
+function render(list){
+  grid.innerHTML="";
+  count.textContent = `${list.length} file(s)`;
+
+  for(const f of list){
+    const card=document.createElement("div");
+    card.className="card";
+
+    const actions=document.createElement("div");
+    actions.className="actions";
+
+    const keepBtn=document.createElement("button");
+    keepBtn.className="pill";
+    keepBtn.textContent="Keep";
+    keepBtn.onclick=(ev)=>{
+      ev.preventDefault();
+      ev.stopPropagation();
+      keepFile(f, keepBtn, card);
+    };
+
+    actions.appendChild(keepBtn);
+    card.appendChild(actions);
+
+    if (isVideo(f)) {
+      const cap=document.createElement("div");
+      cap.className="cap";
+      cap.innerHTML = `<strong>VIDEO</strong><br>${f}`;
+      cap.style.cursor="pointer";
+      cap.onclick=()=>openMedia(f);
+      card.appendChild(cap);
+    } else {
+      const img=document.createElement("img");
+      img.className="thumb";
+      img.loading="lazy";
+      img.src=thumbFor(f);
+      img.alt=f;
+      img.onload=()=>img.classList.add("loaded");
+      img.onclick=()=>openMedia(f);
+      card.appendChild(img);
+
+      const cap=document.createElement("div");
+      cap.className="cap";
+      cap.textContent=f;
+      card.appendChild(cap);
+    }
+
+    grid.appendChild(card);
+  }
+}
+
+q.addEventListener("input", ()=>{
+  const t=q.value.trim().toLowerCase();
+  render(t ? all.filter(x=>x.toLowerCase().includes(t)) : all);
+});
+
+async function load(){
+  setStatus("Loading…");
+  const r = await fetch("/images/files.json", { cache:"no-store" });
+  all = await r.json();
+  all.sort();
+  render(all);
+  setStatus("");
+}
+
+load().catch(err=>{
+  console.error(err);
+  setStatus("Failed to load /images/files.json");
+});
+</script>
+</body>
+</html>

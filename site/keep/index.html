@@ -1,0 +1,169 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Keep</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { font-family: system-ui; margin:24px; background:#fafafa; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:12px; margin-top:14px; }
+.card { background:#fff; border-radius:12px; overflow:hidden; box-shadow:0 1px 6px rgba(0,0,0,.06); position:relative; }
+.thumb { width:100%; height:220px; object-fit:cover; cursor:pointer; background:#eee; display:block; }
+.actions { position:absolute; top:10px; right:10px; display:flex; gap:8px; z-index:2; }
+button { padding:8px 12px; border-radius:999px; border:1px solid #ccc; background:#fff; cursor:pointer; }
+button:disabled { opacity:.6; cursor:not-allowed; }
+#status { color:#666; margin-left:10px; font-size:13px; }
+#status.err { color:#b00020; white-space:pre-wrap; }
+.top { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+a { color:#0b57d0; text-decoration:none; }
+a:hover { text-decoration:underline; }
+.small { font-size:12px; color:#666; }
+</style>
+</head>
+<body>
+
+<div class="top">
+  <h1 style="margin:0">Keep</h1>
+  <a href="/images/">Images</a>
+  <span id="status"></span>
+</div>
+<div class="small">Unkeep moves files back to /images/. Bulk actions are throttled (4 at a time).</div>
+
+<div class="grid" id="grid"></div>
+
+<script>
+const grid = document.getElementById('grid');
+const statusEl = document.getElementById('status');
+
+function setStatus(msg, isErr=false){
+  statusEl.textContent = msg || '';
+  statusEl.className = isErr ? 'err' : '';
+}
+
+function isMedia(name){
+  return /\.(jpe?g|png|gif|webp|mp4|mov|m4v|webm)$/i.test(name);
+}
+
+async function fetchJsonList(path){
+  const r = await fetch(path, { cache: 'no-store' });
+  if (!r.ok) return null;
+  const ct = r.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) return null;
+  return await r.json();
+}
+
+function parseAutoindex(html){
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const links = [...doc.querySelectorAll('a')].map(a => a.getAttribute('href') || '');
+  return links
+    .map(h => decodeURIComponent(h.replace(/\/$/, '')))
+    .filter(h => h && h !== '..' && !h.startsWith('?') && !h.includes('/'))
+    .filter(isMedia);
+}
+
+async function listFiles(){
+  // Preferred: keep_files.json
+  let files = await fetchJsonList('/keep/keep_files.json');
+  if (Array.isArray(files)) return files.filter(isMedia);
+
+  // Fallback: files.json if that’s what you have
+  files = await fetchJsonList('/keep/files.json');
+  if (Array.isArray(files)) return files.filter(isMedia);
+
+  // Fallback: parse /keep/ listing if present
+  const r = await fetch('/keep/', { cache: 'no-store' });
+  if (!r.ok) throw new Error('Failed to load /keep/');
+  const t = await r.text();
+  return parseAutoindex(t);
+}
+
+function cardFor(file){
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.dataset.file = file;
+
+  const img = document.createElement('img');
+  img.className = 'thumb';
+  img.loading = 'lazy';
+  img.src = `/keep/thumbs/${encodeURIComponent(file.replace(/\.(mp4|mov|m4v|webm)$/i, '.jpg'))}`;
+  img.onerror = () => { img.src = `/keep/${encodeURIComponent(file)}`; };
+  img.onclick = () => window.open(`/keep/${encodeURIComponent(file)}`, '_blank');
+
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+
+  const btn = document.createElement('button');
+  btn.textContent = 'Unkeep';
+  btn.onclick = () => enqueueMove(file, 'images', card);
+
+  actions.appendChild(btn);
+  card.appendChild(img);
+  card.appendChild(actions);
+  return card;
+}
+
+const MAX_CONCURRENCY = 4;
+let inflight = 0;
+const q = [];
+
+function enqueue(fn){
+  q.push(fn);
+  pump();
+}
+function pump(){
+  while (inflight < MAX_CONCURRENCY && q.length){
+    const fn = q.shift();
+    inflight++;
+    fn().finally(() => { inflight--; pump(); });
+  }
+}
+
+function enqueueMove(file, destFolder, cardEl){
+  enqueue(async () => {
+    const btn = cardEl.querySelector('button');
+    btn.disabled = true;
+    setStatus(`Moving ${file} → /${destFolder}/ ...`);
+
+    const from = `/keep/${encodeURIComponent(file)}`;
+    const dest = `/${destFolder}/${encodeURIComponent(file)}`;
+
+    const r = await fetch(from, {
+      method: 'MOVE',
+      headers: { 'Destination': dest },
+      cache: 'no-store',
+    });
+
+    if (r.status === 204 || r.status === 201){
+      cardEl.remove();
+      setStatus(`Moved ${file} → /${destFolder}/`);
+      return;
+    }
+
+    if (r.status === 404){
+      cardEl.remove();
+      setStatus(`${file} not in /keep/ (already moved?)`);
+      return;
+    }
+
+    const t = await r.text().catch(() => '');
+    setStatus(`MOVE failed (${r.status}) - ${t.slice(0,160)}`, true);
+    btn.disabled = false;
+  });
+}
+
+(async () => {
+  try{
+    setStatus('Loading…');
+    const files = await listFiles();
+    grid.innerHTML = '';
+    for (const f of files){
+      grid.appendChild(cardFor(f));
+    }
+    setStatus(`Loaded ${files.length} file(s)`);
+  }catch(e){
+    setStatus(`Load failed: ${e && e.message ? e.message : e}`, true);
+  }
+})();
+</script>
+</body>
+</html>
